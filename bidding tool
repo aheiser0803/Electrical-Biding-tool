@@ -1,0 +1,161 @@
+# Electrical Bid Tool — Starter (with Seattle/Tacoma labor-rate templates)
+
+This repo now includes a `labor_templates` table and an API for Seattle/Tacoma default rates (inside server.js). Users can select templates when creating projects/items.
+
+----
+
+FILE: server.js
+```javascript
+// ... previous imports and DB setup remain unchanged
+
+const initSql = `
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  customer TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  description TEXT NOT NULL,
+  qty REAL DEFAULT 1,
+  unit_price REAL DEFAULT 0,
+  labor_hours REAL DEFAULT 0,
+  labor_rate REAL DEFAULT 0,
+  type TEXT CHECK(type IN ('material','labor','other')) DEFAULT 'material',
+  foreign key(project_id) references projects(id) on delete cascade
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS labor_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  rate REAL NOT NULL,
+  notes TEXT
+);
+`;
+
+db.exec(initSql, (err) => {
+  if (err) console.error('DB init error', err);
+
+  // Seed Seattle/Tacoma templates if empty
+  db.all('SELECT COUNT(*) as c FROM labor_templates', (e, rows) => {
+    if (!e && rows[0].c === 0) {
+      const stmt = db.prepare('INSERT INTO labor_templates (name, rate, notes) VALUES (?,?,?)');
+      stmt.run('Residential Journeyman (Seattle)', 85, 'Average journeyman rate in Seattle area');
+      stmt.run('Commercial Journeyman (Seattle)', 95, 'Average commercial journeyman rate in Seattle');
+      stmt.run('Apprentice (Seattle/Tacoma)', 55, 'Apprentice electrician rate');
+      stmt.run('Foreman (Seattle/Tacoma)', 110, 'Foreman or lead electrician rate');
+      stmt.run('Low Voltage Tech (Tacoma)', 70, 'Structured cabling / low voltage specialist');
+      stmt.finalize();
+    }
+  });
+});
+
+// API endpoints remain...
+
+// Labor templates API
+app.get('/api/labor-templates', (req, res) => {
+  db.all('SELECT * FROM labor_templates ORDER BY rate ASC', [], (err, rows) => {
+    if (err) return res.status(500).json({ error: err.message });
+    res.json(rows);
+  });
+});
+
+// ... rest of file unchanged
+```
+
+----
+
+FILE: public/app.jsx
+```javascript
+// ... imports remain
+
+function App(){
+  const [projects, setProjects] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [items, setItems] = useState([]);
+  const [newProjName, setNewProjName] = useState('');
+  const [newItem, setNewItem] = useState({ description: '', qty:1, unit_price:0, labor_hours:0, labor_rate:0, type:'material' });
+  const [totals, setTotals] = useState(null);
+  const [laborTemplates, setLaborTemplates] = useState([]);
+
+  useEffect(()=>{ 
+    fetch('/api/projects').then(r=>r.json()).then(setProjects);
+    fetch('/api/labor-templates').then(r=>r.json()).then(setLaborTemplates);
+  }, []);
+
+  // ... existing functions unchanged
+
+  return React.createElement('div', { style:{ padding:20, fontFamily:'Arial, sans-serif' } },
+    React.createElement('h1', null, 'Electrical Bid Tool — Starter'),
+    React.createElement('div', { style:{ display:'flex', gap:20 } },
+      // ... project list unchanged
+      React.createElement('div', { style:{ flex:1 } },
+        selected ? React.createElement('div', null,
+          React.createElement('h2', null, 'Items'),
+          items.map(i => React.createElement('div', { key:i.id, style:{ padding:6, borderBottom:'1px solid #eee' } },
+            React.createElement('div', null, React.createElement('strong', null, i.description || '—')),
+            React.createElement('div', null, `qty: ${i.qty}  unit: $${i.unit_price}  labor hrs: ${i.labor_hours} rate: $${i.labor_rate}`)
+          )),
+          React.createElement('h3', null, 'Add item'),
+          React.createElement('div', null,
+            React.createElement('input', { placeholder:'Description', value:newItem.description, onChange:e=>setNewItem({...newItem, description:e.target.value}) }),
+            React.createElement('input', { type:'number', value:newItem.qty, onChange:e=>setNewItem({...newItem, qty:parseFloat(e.target.value)}) }),
+            React.createElement('input', { type:'number', value:newItem.unit_price, onChange:e=>setNewItem({...newItem, unit_price:parseFloat(e.target.value)}) }),
+            React.createElement('input', { type:'number', value:newItem.labor_hours, onChange:e=>setNewItem({...newItem, labor_hours:parseFloat(e.target.value)}) }),
+            React.createElement('input', { type:'number', value:newItem.labor_rate, onChange:e=>setNewItem({...newItem, labor_rate:parseFloat(e.target.value)}) }),
+            React.createElement('select', { onChange:e=>{
+                const template = laborTemplates.find(t=>t.id == e.target.value);
+                if(template) setNewItem({...newItem, labor_rate: template.rate });
+              }
+            }, null,
+              React.createElement('option', { value:'' }, 'Select Labor Template'),
+              laborTemplates.map(t=> React.createElement('option', { key:t.id, value:t.id }, `${t.name} ($${t.rate}/hr)`))
+            ),
+            React.createElement('select', { value:newItem.type, onChange:e=>setNewItem({...newItem, type:e.target.value}) },
+              React.createElement('option', { value:'material' }, 'Material'),
+              React.createElement('option', { value:'labor' }, 'Labor'),
+              React.createElement('option', { value:'other' }, 'Other')
+            ),
+            React.createElement('button', { onClick:addItem }, 'Add')
+          ),
+          totals && React.createElement('div', { style:{ marginTop:12, padding:10, border:'1px solid #ddd' } },
+            React.createElement('div', null, `Subtotal: $${totals.subtotal.toFixed(2)}`),
+            React.createElement('div', null, `Markup ${totals.markupPercent}%: $${totals.markup.toFixed(2)}`),
+            React.createElement('div', null, `Sales Tax ${totals.salesTaxPercent}%: $${totals.tax.toFixed(2)}`),
+            React.createElement('div', null, React.createElement('strong', null, `Total: $${totals.total.toFixed(2)}`))
+          )
+        ) : React.createElement('div', null, 'Select or create a project')
+      )
+    )
+  );
+}
+
+// ... ReactDOM render unchanged
+```
+
+----
+
+FILE: README.md (add section)
+```markdown
+## Labor Rate Templates (Seattle/Tacoma)
+The app seeds default labor rates for Seattle/Tacoma area:
+- Residential Journeyman (Seattle): $85/hr
+- Commercial Journeyman (Seattle): $95/hr
+- Apprentice: $55/hr
+- Foreman: $110/hr
+- Low Voltage Tech (Tacoma): $70/hr
+
+You can extend these via `/api/labor-templates` or directly in the database.
+```
+
+----
